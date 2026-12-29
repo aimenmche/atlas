@@ -1,9 +1,10 @@
 """The two safety boundaries: the SQL sandbox and the ingest parser."""
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
-from atlas.core.ingest import IngestError, inspect_upload, read_upload
+from atlas.core.ingest import IngestError, clean_frame, inspect_upload, read_upload
 from atlas.core.semantics import parse_number
 from atlas.core.sqlguard import SqlRejected, limit_sql, validate_sql
 
@@ -177,3 +178,33 @@ def test_excel_sheets_can_be_listed_and_selected(tmp_path):
     assert len(frame) == 2
     assert meta["sheet"] == "Detail"
     assert any("2 sheets" in note for note in meta["notes"])
+
+
+def test_csv_ingest_drops_whitespace_only_rows():
+    # " , " is not skipped by pandas' blank-line filter, and the first cell is a
+    # non-empty string until cleaning strips it to None.
+    frame, meta = read_upload("rows.csv", b"a,b\n , \n1,2\n\t,  \n3,4\n", header_row=0)
+    assert frame.values.tolist() == [[1, 2], [3, 4]]
+    assert list(frame.index) == [0, 1]
+    assert meta["rows"] == 2
+
+    # Duplicate headers (mangled by pandas to 0 / 0.1) must not resurrect blanks.
+    with pytest.raises(IngestError):
+        read_upload("dup.csv", b"0,0\n , \n", header_row=0)
+
+    with pytest.raises(IngestError):
+        read_upload("blank.csv", b"a,b\n   \n\t,\n", header_row=0)
+
+
+def test_clean_frame_headers_are_unique_after_truncation_and_suffixes():
+    frame, _ = clean_frame(pd.DataFrame([[1, 2, 3]], columns=["a", "a (2)", "a"]))
+    assert list(frame.columns) == ["a", "a (2)", "a (3)"]
+    assert frame.values.tolist() == [[1, 2, 3]]
+
+    long_a = "x" * 130
+    frame, _ = clean_frame(pd.DataFrame([[1, 2]], columns=[long_a, long_a + "y"]))
+    names = list(frame.columns)
+    assert len(names) == 2
+    assert len({n.lower() for n in names}) == 2
+    assert all(len(n) <= 120 for n in names)
+    assert frame.values.tolist() == [[1, 2]]

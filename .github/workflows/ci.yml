@@ -139,7 +139,9 @@ jobs:
             sleep 2
           done
           cat /tmp/health.json
-          curl --fail --silent http://127.0.0.1:8080/ | grep -q "Your data has a shape"
+          grep -Eq '"ok": ?true' /tmp/health.json
+          curl --fail --silent http://127.0.0.1:8080/ | grep -q 'class="hero-title"'
+          curl --fail --silent http://127.0.0.1:8080/app > /dev/null
 
       - name: Container logs
         if: failure()

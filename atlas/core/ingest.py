@@ -529,23 +529,30 @@ def clean_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     notes: list[str] = []
     df = df.copy()
 
-    # pandas artifact columns from trailing delimiters
-    drop = [c for c in df.columns if str(c).startswith("Unnamed:") and df[c].isna().all()]
-    if drop:
-        df = df.drop(columns=drop)
+    # pandas artifact columns from trailing delimiters (select by position so
+    # duplicate labels in the raw frame never turn df[col] into a DataFrame)
+    keep = [
+        not (str(c).startswith("Unnamed:") and df.iloc[:, i].isna().all())
+        for i, c in enumerate(df.columns)
+    ]
+    if not all(keep):
+        df = df.iloc[:, keep]
 
     df.columns = _clean_headers(df.columns)
-    df = df.dropna(how="all")
-    if len(df) == 0:
-        raise IngestError("Every row is empty after cleaning.")
 
-    # Normalize strings
+    # Normalize strings before dropping empty rows: whitespace-only cells ("  ")
+    # must become None first, otherwise they survive dropna and leave all-null
+    # ghost rows behind.
     for col in df.columns:
         if _is_stringy(df[col]):
             s = df[col].astype("object")
             s = s.map(lambda v: v.strip() if isinstance(v, str) else v)
             s = s.map(lambda v: None if isinstance(v, str) and not v else v)
             df[col] = s
+
+    df = df.dropna(how="all").reset_index(drop=True)
+    if len(df) == 0:
+        raise IngestError("Every row is empty after cleaning.")
 
     converted: list[str] = []
     for col in df.columns:
@@ -584,19 +591,24 @@ def clean_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 
 def _clean_headers(columns: Any) -> list[str]:
     out: list[str] = []
-    seen: dict[str, int] = {}
+    seen: set[str] = set()
     for i, raw in enumerate(columns):
-        name = str(raw).replace("\ufeff", "").strip()
-        name = re.sub(r"\s+", " ", name)
-        if not name:
-            name = f"column_{i + 1}"
-        key = name.lower()
-        if key in seen:
-            seen[key] += 1
-            name = f"{name} ({seen[key]})"
+        if raw is None or (isinstance(raw, float) and math.isnan(raw)):
+            name = ""
         else:
-            seen[key] = 1
-        out.append(name[:120])
+            name = str(raw).replace("\ufeff", "").strip()
+            name = re.sub(r"\s+", " ", name)
+        base = name[:120] if name else f"column_{i + 1}"
+        candidate = base
+        counter = 2
+        # Truncate before de-duplicating and check every candidate (including
+        # suffixes that already exist, e.g. "a", "a (2)", "a") for uniqueness.
+        while candidate.lower() in seen:
+            suffix = f" ({counter})"
+            candidate = f"{base[:120 - len(suffix)]}{suffix}"
+            counter += 1
+        seen.add(candidate.lower())
+        out.append(candidate)
     return out
 
 
